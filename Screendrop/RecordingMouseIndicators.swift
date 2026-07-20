@@ -16,6 +16,8 @@ final class RecordingMouseIndicatorController {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private var appearance = RecordingMouseIndicatorAppearance.current
+    private var trailModifier = RecordingMouseTrailActivationModifier.defaultValue
+    private var mouseMovedTrailActive = false
     private var controlGestureButtons = Set<Int>()
 
     private init() {}
@@ -24,10 +26,12 @@ final class RecordingMouseIndicatorController {
         stop()
         let appearance = RecordingMouseIndicatorAppearance.current
         self.appearance = appearance
+        trailModifier = ScreendropPreferences.recordingMouseTrailModifier
         store.start(mapping: mapping, appearance: appearance)
         RecordingMouseIndicatorOverlayPresenter.shared.show(mapping: mapping, appearance: appearance)
 
         let mask: NSEvent.EventTypeMask = [
+            .mouseMoved,
             .leftMouseDown,
             .leftMouseDragged,
             .leftMouseUp,
@@ -60,6 +64,7 @@ final class RecordingMouseIndicatorController {
 
         globalMonitor = nil
         localMonitor = nil
+        mouseMovedTrailActive = false
         controlGestureButtons = []
         store.stop()
         RecordingMouseIndicatorOverlayPresenter.shared.hide()
@@ -78,6 +83,7 @@ final class RecordingMouseIndicatorController {
         let screenPoint = NSEvent.mouseLocation
         let button = Self.buttonNumber(for: event)
         let uptime = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
+        let isTrailActive = trailModifier.isActive(in: event.modifierFlags)
 
         if shouldSuppressControlGesture(event.type, button: button, screenPoint: screenPoint) {
             RecordingMouseIndicatorOverlayPresenter.shared.endDrag(button: button)
@@ -85,22 +91,65 @@ final class RecordingMouseIndicatorController {
         }
 
         switch event.type {
+        case .mouseMoved:
+            guard isTrailActive || mouseMovedTrailActive else { return }
+            store.recordMouseMoved(
+                screenPoint: screenPoint,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
+            RecordingMouseIndicatorOverlayPresenter.shared.updateTrail(
+                screenPoint: screenPoint,
+                appearance: appearance,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
+            mouseMovedTrailActive = isTrailActive
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            store.recordMouseDown(button: button, screenPoint: screenPoint, uptime: uptime)
+            mouseMovedTrailActive = false
+            store.endMouseMovedTrail()
+            RecordingMouseIndicatorOverlayPresenter.shared.endTrail()
+            store.recordMouseDown(
+                button: button,
+                screenPoint: screenPoint,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
             RecordingMouseIndicatorOverlayPresenter.shared.showClick(
                 screenPoint: screenPoint,
                 button: button,
-                appearance: appearance
+                appearance: appearance,
+                uptime: uptime,
+                isTrailActive: isTrailActive
             )
         case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            store.recordMouseDragged(button: button, screenPoint: screenPoint, uptime: uptime)
+            store.recordMouseDragged(
+                button: button,
+                screenPoint: screenPoint,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
             RecordingMouseIndicatorOverlayPresenter.shared.updateDrag(
                 screenPoint: screenPoint,
                 button: button,
-                appearance: appearance
+                appearance: appearance,
+                uptime: uptime,
+                isTrailActive: isTrailActive
             )
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
-            store.recordMouseUp(button: button, screenPoint: screenPoint, uptime: uptime)
+            store.recordMouseUp(
+                button: button,
+                screenPoint: screenPoint,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
+            RecordingMouseIndicatorOverlayPresenter.shared.updateDrag(
+                screenPoint: screenPoint,
+                button: button,
+                appearance: appearance,
+                uptime: uptime,
+                isTrailActive: isTrailActive
+            )
             RecordingMouseIndicatorOverlayPresenter.shared.endDrag(button: button)
         default:
             break
@@ -234,22 +283,69 @@ private final class RecordingMouseIndicatorOverlayPresenter {
         overlayView?.clear()
     }
 
-    func showClick(screenPoint: CGPoint, button: Int, appearance: RecordingMouseIndicatorAppearance) {
+    func showClick(
+        screenPoint: CGPoint,
+        button: Int,
+        appearance: RecordingMouseIndicatorAppearance,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
         guard let point = mapping?.overlayPoint(for: screenPoint) else {
             return
         }
 
-        overlayView?.addClick(point: point, appearance: appearance)
-        overlayView?.updateDrag(point: point, button: button, appearance: appearance)
+        overlayView?.addClick(point: point, uptime: uptime, appearance: appearance)
+        overlayView?.updateDrag(
+            point: point,
+            button: button,
+            uptime: uptime,
+            isTrailActive: isTrailActive,
+            appearance: appearance
+        )
     }
 
-    func updateDrag(screenPoint: CGPoint, button: Int, appearance: RecordingMouseIndicatorAppearance) {
+    func updateDrag(
+        screenPoint: CGPoint,
+        button: Int,
+        appearance: RecordingMouseIndicatorAppearance,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
         guard let point = mapping?.overlayPoint(for: screenPoint) else {
             endDrag(button: button)
             return
         }
 
-        overlayView?.updateDrag(point: point, button: button, appearance: appearance)
+        overlayView?.updateDrag(
+            point: point,
+            button: button,
+            uptime: uptime,
+            isTrailActive: isTrailActive,
+            appearance: appearance
+        )
+    }
+
+    func updateTrail(
+        screenPoint: CGPoint,
+        appearance: RecordingMouseIndicatorAppearance,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
+        guard let point = mapping?.overlayPoint(for: screenPoint) else {
+            endTrail()
+            return
+        }
+
+        overlayView?.updateTrail(
+            point: point,
+            uptime: uptime,
+            isTrailActive: isTrailActive,
+            appearance: appearance
+        )
+    }
+
+    func endTrail() {
+        overlayView?.endTrail()
     }
 
     func endDrag(button: Int) {
@@ -258,8 +354,12 @@ private final class RecordingMouseIndicatorOverlayPresenter {
 }
 
 private final class RecordingMouseIndicatorOverlayView: NSView {
+    private static let mouseMovedTrailStream = -1
+
     private var clicks: [RecordingMouseOverlayClick] = []
     private var activeDrags: [Int: RecordingMouseOverlayDrag] = [:]
+    private var trailTimeline = RecordingMouseTrailTimeline<CGPoint>()
+    private var trailAppearance = RecordingMouseIndicatorAppearance.default
 
     override var isFlipped: Bool {
         true
@@ -275,35 +375,76 @@ private final class RecordingMouseIndicatorOverlayView: NSView {
         nil
     }
 
-    func addClick(point: CGPoint, appearance: RecordingMouseIndicatorAppearance) {
+    func addClick(
+        point: CGPoint,
+        uptime: TimeInterval,
+        appearance: RecordingMouseIndicatorAppearance
+    ) {
         clicks.append(RecordingMouseOverlayClick(
             point: point,
-            time: ProcessInfo.processInfo.systemUptime,
+            time: uptime,
             appearance: appearance
         ))
         needsDisplay = true
     }
 
-    func updateDrag(point: CGPoint, button: Int, appearance: RecordingMouseIndicatorAppearance) {
+    func updateDrag(
+        point: CGPoint,
+        button: Int,
+        uptime: TimeInterval,
+        isTrailActive: Bool,
+        appearance: RecordingMouseIndicatorAppearance
+    ) {
         activeDrags[button] = RecordingMouseOverlayDrag(point: point, appearance: appearance)
+        trailAppearance = appearance
+        trailTimeline.record(
+            point: point,
+            time: uptime,
+            button: button,
+            isActive: isTrailActive
+        )
         needsDisplay = true
+    }
+
+    func updateTrail(
+        point: CGPoint,
+        uptime: TimeInterval,
+        isTrailActive: Bool,
+        appearance: RecordingMouseIndicatorAppearance
+    ) {
+        trailAppearance = appearance
+        trailTimeline.record(
+            point: point,
+            time: uptime,
+            button: Self.mouseMovedTrailStream,
+            isActive: isTrailActive
+        )
+        needsDisplay = true
+    }
+
+    func endTrail() {
+        trailTimeline.end(button: Self.mouseMovedTrailStream)
     }
 
     func endDrag(button: Int) {
         activeDrags.removeValue(forKey: button)
+        trailTimeline.end(button: button)
         needsDisplay = true
     }
 
     func clear() {
         clicks = []
         activeDrags = [:]
+        trailTimeline.clear()
+        trailAppearance = .default
         needsDisplay = true
     }
 
     func tick() {
         let now = ProcessInfo.processInfo.systemUptime
         clicks.removeAll { now - $0.time > RecordingMouseIndicatorStyle.clickDuration }
-        if !clicks.isEmpty || !activeDrags.isEmpty {
+        trailTimeline.prune(at: now)
+        if !clicks.isEmpty || !activeDrags.isEmpty || !trailTimeline.points.isEmpty {
             needsDisplay = true
         }
     }
@@ -312,12 +453,45 @@ private final class RecordingMouseIndicatorOverlayView: NSView {
         super.draw(dirtyRect)
 
         let now = ProcessInfo.processInfo.systemUptime
+        drawTrail(now: now)
+
         for drag in activeDrags.values {
             drawDrag(at: drag.point, appearance: drag.appearance)
         }
 
         for click in clicks {
             drawClick(click, now: now)
+        }
+    }
+
+    private func drawTrail(now: TimeInterval) {
+        let points = trailTimeline.points
+        guard points.count > 1 else { return }
+
+        let color = trailAppearance.color.nsColor
+        let lineWidth = CGFloat(RecordingMouseTrailStyle.lineWidth(
+            indicatorSize: trailAppearance.size,
+            pixelScale: 1
+        ))
+
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            guard previous.segmentID == current.segmentID else { continue }
+
+            let opacity = min(
+                RecordingMouseTrailStyle.opacity(sampleTime: previous.time, currentTime: now),
+                RecordingMouseTrailStyle.opacity(sampleTime: current.time, currentTime: now)
+            )
+            guard opacity > 0 else { continue }
+
+            let path = NSBezierPath()
+            path.move(to: previous.point)
+            path.line(to: current.point)
+            path.lineWidth = lineWidth
+            path.lineCapStyle = .round
+            color.withAlphaComponent(RecordingMouseTrailStyle.baseAlpha * opacity).setStroke()
+            path.stroke()
         }
     }
 
@@ -396,6 +570,8 @@ private struct RecordingMouseOverlayDrag {
 }
 
 nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
+    private static let mouseMovedTrailStream = -1
+
     private let lock = NSLock()
     private var mapping: RecordingMouseIndicatorMapping?
     private var appearance = RecordingMouseIndicatorAppearance.default
@@ -405,6 +581,7 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
     private var accumulatedPauseDuration: TimeInterval = 0
     private var clicks: [RecordingMouseClick] = []
     private var activeDrags: [Int: RecordingMouseDrag] = [:]
+    private var trailTimeline = RecordingMouseTrailTimeline<RecordingMouseIndicatorPoint>()
 
     func start(mapping: RecordingMouseIndicatorMapping, appearance: RecordingMouseIndicatorAppearance) {
         lock.withLock {
@@ -416,6 +593,7 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
             accumulatedPauseDuration = 0
             clicks = []
             activeDrags = [:]
+            trailTimeline.clear()
         }
     }
 
@@ -428,6 +606,7 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
             accumulatedPauseDuration = 0
             clicks = []
             activeDrags = [:]
+            trailTimeline.clear()
         }
     }
 
@@ -436,6 +615,7 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
             guard pauseStartedUptime == nil else { return }
             pauseStartedUptime = uptime
             activeDrags = [:]
+            trailTimeline.clear()
         }
     }
 
@@ -447,7 +627,12 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
         }
     }
 
-    func recordMouseDown(button: Int, screenPoint: CGPoint, uptime: TimeInterval) {
+    func recordMouseDown(
+        button: Int,
+        screenPoint: CGPoint,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
         lock.withLock {
             guard pauseStartedUptime == nil,
                   let time = relativeTime(for: uptime),
@@ -461,18 +646,72 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
                 startedAt: time,
                 points: [RecordingMouseTimedPoint(point: point, time: time)]
             )
+            trailTimeline.record(
+                point: point,
+                time: time,
+                button: button,
+                isActive: isTrailActive
+            )
             prune(before: time)
         }
     }
 
-    func recordMouseDragged(button: Int, screenPoint: CGPoint, uptime: TimeInterval) {
+    func recordMouseMoved(
+        screenPoint: CGPoint,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
+        lock.withLock {
+            guard pauseStartedUptime == nil,
+                  let time = relativeTime(for: uptime) else {
+                return
+            }
+
+            guard let point = mapping?.pixelPoint(for: screenPoint) else {
+                trailTimeline.end(button: Self.mouseMovedTrailStream)
+                return
+            }
+
+            trailTimeline.record(
+                point: point,
+                time: time,
+                button: Self.mouseMovedTrailStream,
+                isActive: isTrailActive
+            )
+            prune(before: time)
+        }
+    }
+
+    func endMouseMovedTrail() {
+        lock.withLock {
+            trailTimeline.end(button: Self.mouseMovedTrailStream)
+        }
+    }
+
+    func recordMouseDragged(
+        button: Int,
+        screenPoint: CGPoint,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
         lock.withLock {
             guard pauseStartedUptime == nil,
                   let time = relativeTime(for: uptime),
-                  let point = mapping?.pixelPoint(for: screenPoint),
                   var drag = activeDrags[button] else {
                 return
             }
+
+            guard let point = mapping?.pixelPoint(for: screenPoint) else {
+                trailTimeline.end(button: button)
+                return
+            }
+
+            trailTimeline.record(
+                point: point,
+                time: time,
+                button: button,
+                isActive: isTrailActive
+            )
 
             if let last = drag.points.last,
                last.point.distance(to: point) < 4,
@@ -481,33 +720,55 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
             }
 
             drag.points.append(RecordingMouseTimedPoint(point: point, time: time))
-            if drag.points.count > 180 {
-                drag.points.removeFirst(drag.points.count - 180)
+            if drag.points.count > RecordingMouseTrailStyle.maximumPointCount {
+                drag.points.removeFirst(drag.points.count - RecordingMouseTrailStyle.maximumPointCount)
             }
             activeDrags[button] = drag
         }
     }
 
-    func recordMouseUp(button: Int, screenPoint: CGPoint, uptime: TimeInterval) {
+    func recordMouseUp(
+        button: Int,
+        screenPoint: CGPoint,
+        uptime: TimeInterval,
+        isTrailActive: Bool
+    ) {
         lock.withLock {
-            guard activeDrags.removeValue(forKey: button) != nil,
-                  let time = relativeTime(for: uptime) else {
+            guard activeDrags.removeValue(forKey: button) != nil else {
+                trailTimeline.end(button: button)
                 return
             }
+
+            guard let time = relativeTime(for: uptime) else {
+                trailTimeline.end(button: button)
+                return
+            }
+
+            if let point = mapping?.pixelPoint(for: screenPoint) {
+                trailTimeline.record(
+                    point: point,
+                    time: time,
+                    button: button,
+                    isActive: isTrailActive
+                )
+            }
+            trailTimeline.end(button: button)
             prune(before: time)
         }
     }
 
-    func snapshot(at time: TimeInterval) -> RecordingMouseIndicatorSnapshot? {
+    func snapshot(atUptime uptime: TimeInterval) -> RecordingMouseIndicatorSnapshot? {
         lock.withLock {
+            guard let time = relativeTime(for: uptime) else { return nil }
             prune(before: time)
 
             let visibleClicks = clicks.filter {
                 time >= $0.time - 0.05 && time - $0.time <= RecordingMouseIndicatorStyle.clickDuration
             }
             let visibleActiveDrags = activeDrags.values.filter { time >= $0.startedAt - 0.05 }
+            let visibleTrailPoints = trailTimeline.points.filter { time >= $0.time - 0.05 }
 
-            guard !visibleClicks.isEmpty || !visibleActiveDrags.isEmpty else {
+            guard !visibleClicks.isEmpty || !visibleActiveDrags.isEmpty || !visibleTrailPoints.isEmpty else {
                 return nil
             }
 
@@ -516,7 +777,8 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
                 appearance: appearance,
                 pixelScale: pixelScale,
                 clicks: visibleClicks,
-                activeDrags: Array(visibleActiveDrags)
+                activeDrags: Array(visibleActiveDrags),
+                trailPoints: visibleTrailPoints
             )
         }
     }
@@ -529,6 +791,7 @@ nonisolated final class RecordingMouseIndicatorStore: @unchecked Sendable {
 
     private func prune(before time: TimeInterval) {
         clicks.removeAll { time - $0.time > RecordingMouseIndicatorStyle.clickDuration }
+        trailTimeline.prune(at: time)
     }
 }
 
@@ -580,6 +843,7 @@ nonisolated struct RecordingMouseIndicatorSnapshot: Sendable {
     let pixelScale: Double
     let clicks: [RecordingMouseClick]
     let activeDrags: [RecordingMouseDrag]
+    let trailPoints: [RecordingMouseTrailSample<RecordingMouseIndicatorPoint>]
 
     var videoRadius: Double {
         max(8, appearance.size * pixelScale / 2)
@@ -630,12 +894,54 @@ nonisolated enum RecordingMouseIndicatorRenderer {
             bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer)
         )
 
+        drawTrail(snapshot: snapshot, canvas: &canvas)
+
         for drag in snapshot.activeDrags {
             drawDrag(drag, snapshot: snapshot, canvas: &canvas)
         }
 
         for click in snapshot.clicks {
             drawClick(click, snapshot: snapshot, canvas: &canvas)
+        }
+    }
+
+    private static func drawTrail(
+        snapshot: RecordingMouseIndicatorSnapshot,
+        canvas: inout RecordingMouseIndicatorCanvas
+    ) {
+        let points = snapshot.trailPoints
+        guard points.count > 1 else { return }
+
+        let lineWidth = RecordingMouseTrailStyle.lineWidth(
+            indicatorSize: snapshot.appearance.size,
+            pixelScale: snapshot.pixelScale
+        )
+
+        for index in 1..<points.count {
+            let previous = points[index - 1]
+            let current = points[index]
+            guard previous.segmentID == current.segmentID else { continue }
+
+            let opacity = min(
+                RecordingMouseTrailStyle.opacity(
+                    sampleTime: previous.time,
+                    currentTime: snapshot.time
+                ),
+                RecordingMouseTrailStyle.opacity(
+                    sampleTime: current.time,
+                    currentTime: snapshot.time
+                )
+            )
+            guard opacity > 0 else { continue }
+
+            canvas.drawLine(
+                from: previous.point,
+                to: current.point,
+                lineWidth: lineWidth,
+                color: snapshot.appearance.color.withAlphaMultiplier(
+                    RecordingMouseTrailStyle.baseAlpha * opacity
+                )
+            )
         }
     }
 
@@ -753,6 +1059,49 @@ private struct RecordingMouseIndicatorCanvas {
 
                 let edgeDistance = min(distance - innerRadius, outerRadius - distance)
                 let coverage = min(1, max(0, edgeDistance + 0.75))
+                blendPixel(x: x, y: y, color: color.withAlphaMultiplier(coverage))
+            }
+        }
+    }
+
+    mutating func drawLine(
+        from start: RecordingMouseIndicatorPoint,
+        to end: RecordingMouseIndicatorPoint,
+        lineWidth: Double,
+        color: RecordingMouseIndicatorColor
+    ) {
+        let radius = max(1, lineWidth / 2)
+        let minX = max(0, Int(floor(min(start.x, end.x) - radius)))
+        let maxX = min(width - 1, Int(ceil(max(start.x, end.x) + radius)))
+        let minY = max(0, Int(floor(min(start.y, end.y) - radius)))
+        let maxY = min(height - 1, Int(ceil(max(start.y, end.y) + radius)))
+        let segmentX = end.x - start.x
+        let segmentY = end.y - start.y
+        let segmentLengthSquared = segmentX * segmentX + segmentY * segmentY
+
+        guard minX <= maxX, minY <= maxY else { return }
+
+        for y in minY...maxY {
+            for x in minX...maxX {
+                let pixelX = Double(x) + 0.5
+                let pixelY = Double(y) + 0.5
+                let projection: Double
+                if segmentLengthSquared > 0 {
+                    projection = min(max(
+                        ((pixelX - start.x) * segmentX + (pixelY - start.y) * segmentY)
+                            / segmentLengthSquared,
+                        0
+                    ), 1)
+                } else {
+                    projection = 0
+                }
+
+                let closestX = start.x + projection * segmentX
+                let closestY = start.y + projection * segmentY
+                let distance = hypot(pixelX - closestX, pixelY - closestY)
+                guard distance <= radius else { continue }
+
+                let coverage = min(1, max(0, radius - distance + 0.75))
                 blendPixel(x: x, y: y, color: color.withAlphaMultiplier(coverage))
             }
         }

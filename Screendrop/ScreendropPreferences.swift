@@ -20,6 +20,7 @@ enum ScreendropPreferences {
     static let showRecordingMouseIndicatorsKey = "showRecordingMouseIndicators"
     static let showRecordingKeyPressCaptionsKey = "showRecordingKeyPressCaptions"
     static let recordMicrophoneAudioKey = "recordMicrophoneAudio"
+    static let recordingMouseTrailModifierKey = "recordingMouseTrailModifier"
     static let recordingMouseIndicatorColorKey = "recordingMouseIndicatorColor"
     static let recordingMouseIndicatorSizeKey = "recordingMouseIndicatorSize"
     static let fullscreenHotkeyKey = "captureHotkey.fullscreen"
@@ -108,6 +109,12 @@ enum ScreendropPreferences {
         }
 
         return UserDefaults.standard.bool(forKey: recordMicrophoneAudioKey)
+    }
+
+    static var recordingMouseTrailModifier: RecordingMouseTrailActivationModifier {
+        RecordingMouseTrailActivationModifier.preferenceValue(
+            UserDefaults.standard.string(forKey: recordingMouseTrailModifierKey)
+        )
     }
 
     static var recordingMouseIndicatorColor: String {

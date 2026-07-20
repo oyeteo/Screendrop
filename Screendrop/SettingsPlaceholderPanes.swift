@@ -6,6 +6,8 @@ struct VideoSettingsPane: View {
     @AppStorage(ScreendropPreferences.showRecordingKeyPressCaptionsKey) private var showKeyPressCaptions = false
     @AppStorage(ScreendropPreferences.recordMicrophoneAudioKey)
     private var recordMicrophoneAudio = ScreendropPreferences.defaultRecordMicrophoneAudio
+    @AppStorage(ScreendropPreferences.recordingMouseTrailModifierKey)
+    private var mouseTrailModifierRawValue = RecordingMouseTrailActivationModifier.defaultValue.rawValue
     @AppStorage(ScreendropPreferences.recordingMouseIndicatorColorKey) private var mouseIndicatorColor = ScreendropPreferences.defaultRecordingMouseIndicatorColor
     @AppStorage(ScreendropPreferences.recordingMouseIndicatorSizeKey) private var mouseIndicatorSize = ScreendropPreferences.defaultRecordingMouseIndicatorSize
 
@@ -60,6 +62,21 @@ struct VideoSettingsPane: View {
                     }
                 }
                 .toggleStyle(.switch)
+
+                Picker(selection: $mouseTrailModifierRawValue) {
+                    ForEach(RecordingMouseTrailActivationModifier.allCases) { modifier in
+                        Text("\(modifier.symbol)  \(modifier.title)")
+                            .tag(modifier.rawValue)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Drag trail modifier")
+                        Text("Hold this key while dragging to show a fading cursor trail.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!showMouseIndicators)
             }
 
             Section("Indicator Appearance") {

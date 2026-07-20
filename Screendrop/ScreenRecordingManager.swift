@@ -721,12 +721,14 @@ nonisolated private final class ScreenRecordingWriter: @unchecked Sendable {
 
                 let sampleBuffer = sendableSampleBuffer.sampleBuffer
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                let sampleUptime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
                 guard let adjustedPTS = self.adjustedTimeForWritableSample(sampleBuffer),
                       videoInput.isReadyForMoreMediaData else {
                     return
                 }
 
-                if let snapshot = self.mouseIndicatorStore?.snapshot(at: adjustedPTS.seconds) {
+                if sampleUptime.isFinite,
+                   let snapshot = self.mouseIndicatorStore?.snapshot(atUptime: sampleUptime) {
                     RecordingMouseIndicatorRenderer.render(snapshot: snapshot, into: pixelBuffer)
                 }
                 if let snapshot = self.keyCaptionStore?.snapshot(at: adjustedPTS.seconds) {
